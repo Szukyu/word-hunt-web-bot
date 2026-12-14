@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- provider and hook intentionally share this module */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { defaultThemes, applyThemeColors, completeCustomColors } from './index.js';
 
@@ -46,7 +47,11 @@ export const ThemeProvider = ({ children }) => {
         }
       }
       if (mutated) {
-        try { localStorage.setItem(STORAGE_CUSTOM_THEMES_KEY, JSON.stringify(parsed)); } catch {}
+        try {
+          localStorage.setItem(STORAGE_CUSTOM_THEMES_KEY, JSON.stringify(parsed));
+        } catch {
+          // Storage may be unavailable (private mode/quota); theme still works in-memory.
+        }
       }
       return parsed;
     } catch {

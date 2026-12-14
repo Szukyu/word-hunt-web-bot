@@ -24,3 +24,123 @@
 .multiplayer-error .btn-primary {
   margin-top: 1rem;
 }
+
+/* Multiplayer mode picker */
+.multiplayer-menu .lobby-content {
+  justify-content: center;
+  gap: 2rem;
+}
+
+.menu-intro {
+  text-align: center;
+  max-width: 520px;
+}
+
+.menu-intro h1 {
+  margin: 0 0 0.5rem;
+  font-size: clamp(1.6rem, 4vw, 2.4rem);
+  letter-spacing: -0.03em;
+}
+
+.menu-intro p {
+  margin: 0;
+  opacity: 0.7;
+  line-height: 1.5;
+}
+
+.menu-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+  width: 100%;
+  max-width: 640px;
+}
+
+.menu-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 1.4rem;
+  text-align: left;
+  background: var(--tile);
+  color: var(--tileText);
+  border: 1px solid var(--border, rgba(255,255,255,0.08));
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s, background 0.15s;
+}
+
+.menu-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--board);
+  transform: translateY(-2px);
+}
+
+.menu-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.menu-card h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.menu-card p {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  opacity: 0.7;
+}
+
+.menu-icon {
+  font-size: 1.7rem;
+  color: var(--accent);
+}
+
+.menu-cta {
+  margin-top: auto;
+  padding-top: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.menu-note {
+  margin: 0;
+  text-align: center;
+  font-size: 0.9rem;
+  opacity: 0.75;
+}
+
+.resume-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  max-width: 640px;
+  padding: 0.9rem 1.2rem;
+  text-align: left;
+  background: var(--tile);
+  color: var(--tileText);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.resume-banner span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.resume-banner small {
+  opacity: 0.65;
+  font-size: 0.78rem;
+  text-transform: capitalize;
+}
+
+.resume-banner:hover {
+  background: var(--board);
+}

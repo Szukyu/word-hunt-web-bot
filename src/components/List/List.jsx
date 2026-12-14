@@ -12,6 +12,7 @@ const List = ({
   listSize,
   showPoints = false,
   highlightFound = false,
+  renderItem = null,
 }) => {
   const listRef = useRef(null);
   const [selectedIndex, setSelectedIndex] = useState(initialSelectedIndex);
@@ -193,7 +194,7 @@ const List = ({
       >
         {items.map((item, index) => (
           <div
-            key={`${item.word}-${index}`}
+            key={`${item.word ?? 'item'}-${index}`}
             data-index={index}
             className={`list-item-wrapper ${selectedIndex === index ? 'selected' : ''}`}
             // Use onMouseEnter/onMouseOver for delayed hover effect
@@ -202,15 +203,19 @@ const List = ({
             // Use onClick for immediate selection/action
             onClick={() => handleItemHover(item, index)}
           >
-            <div className={`list-item ${highlightFound && item.found ? 'found' : ''}`}>
-              <div className="item-rank">#{index + 1}</div>
-              <div className="item-content">
-                <span className="item-word">{item.word.toUpperCase()}</span>
-                <span className="item-meta">
-                  {showPoints ? `${item.score} pts` : `${item.word.length} letters`}
-                </span>
+            {renderItem ? (
+              renderItem(item, index)
+            ) : (
+              <div className={`list-item ${highlightFound && item.found ? 'found' : ''}`}>
+                <div className="item-rank">#{index + 1}</div>
+                <div className="item-content">
+                  <span className="item-word">{item.word.toUpperCase()}</span>
+                  <span className="item-meta">
+                    {showPoints ? `${item.score} pts` : `${item.word.length} letters`}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ))}
       </div>

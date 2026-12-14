@@ -37,6 +37,7 @@ function MiniBoard({ letters, boardType }) {
 
 function OverviewTab() {
   const { user } = useAuth()
+  const userId = user?.id
   const [summary, setSummary] = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -46,12 +47,12 @@ function OverviewTab() {
   useEffect(() => {
     let cancelled = false
     async function load() {
-      if (!user) { setSummary(null); setProfile(null); setLoading(false); return }
+      if (!userId) { setSummary(null); setProfile(null); setLoading(false); return }
       setLoading(true); setError(null)
       try {
         const [s, p] = await Promise.all([
-          fetchStatsSummary(user.id),
-          fetchProfile(user.id).catch(() => null),
+          fetchStatsSummary(userId),
+          fetchProfile(userId).catch(() => null),
         ])
         if (!cancelled) { setSummary(s); setProfile(p) }
       } catch (e) {
@@ -60,7 +61,7 @@ function OverviewTab() {
     }
     load()
     return () => { cancelled = true }
-  }, [user?.id])
+  }, [userId])
 
   const handlePrivacyToggle = async () => {
     if (!profile) return

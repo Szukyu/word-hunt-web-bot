@@ -1,20 +1,10 @@
-import { useState, useEffect } from 'react';
 import Tile from "../Tile/Tile.jsx";
 import InvisibleTile from "../InvisibleTile/InvisibleTile.jsx";
 
 const X = ({ letters = '', positions = [], onTileClick, onTileMouseDown, onTileMouseEnter, onTileTouchStart, onTilePointerDown }) => {
-  const initializeTiles = () => {
-    if (letters && letters.length === 21) {
-      return letters.split('').map(letter => letter.toUpperCase());
-    }
-    return Array(21).fill(null);
-  };
-
-  const [tiles, setTiles] = useState(initializeTiles());
-
-  useEffect(() => {
-    setTiles(initializeTiles());
-  }, [letters]);
+  const tiles = letters && letters.length === 21
+    ? letters.split('').map(letter => letter.toUpperCase())
+    : Array(21).fill(null);
 
   const renderTile = (i) => {
     const isPart = positions.includes(i);

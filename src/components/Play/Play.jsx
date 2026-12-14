@@ -31,8 +31,6 @@ const Play = ({ boardType, gameTime, onBack, onGameEnd, englishWords, wordStarts
   const [gameOver, setGameOver] = useState(false);
   const [message, setMessage] = useState(null);
   const [isValidating, setIsValidating] = useState(false);
-  const [allPossibleWords, setAllPossibleWords] = useState([]);
-  const [totalPossibleScore, setTotalPossibleScore] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   const englishWordsRef = useRef(englishWords);
@@ -105,8 +103,6 @@ const Play = ({ boardType, gameTime, onBack, onGameEnd, englishWords, wordStarts
       });
 
     const total = wordsWithScores.reduce((sum, w) => sum + w.score, 0);
-    setAllPossibleWords(wordsWithScores);
-    setTotalPossibleScore(total);
 
     onGameEnd?.({
       score: finalScore,
@@ -439,8 +435,6 @@ const Play = ({ boardType, gameTime, onBack, onGameEnd, englishWords, wordStarts
     setGameOver(false);
     setMessage(null);
     setIsDragging(false);
-    setAllPossibleWords([]);
-    setTotalPossibleScore(0);
   };
 
   const formatTime = (sec) => {

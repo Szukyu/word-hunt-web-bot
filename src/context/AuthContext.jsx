@@ -1,7 +1,7 @@
+/* eslint-disable react-refresh/only-export-components -- auth helpers are co-located with the provider */
 import { createContext, useContext, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 
-// eslint-disable-next-line react-refresh/only-export-components -- helpers are co-located for username-as-email auth
 const AuthContext = createContext({});
 export const useAuth = () => useContext(AuthContext);
 

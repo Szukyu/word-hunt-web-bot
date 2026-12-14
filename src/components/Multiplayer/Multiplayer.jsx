@@ -1,23 +1,99 @@
 import { useState, useEffect, useCallback } from 'react'
+import { IoArrowBack, IoFlash, IoPeople, IoPlayCircle } from 'react-icons/io5'
 import MultiplayerLobby from './MultiplayerLobby'
 import MultiplayerPlay from './MultiplayerPlay'
 import MultiplayerResults from './MultiplayerResults'
-import { fetchMatchWithWords } from '../../lib/multiplayer'
 import { useAuth } from '../../context/AuthContext'
+import useLoad from '../../hooks/load'
+import { fetchMyActiveMatch, getBoardLabel, formatMatchTime } from '../../lib/multiplayer'
 import './Multiplayer.css'
 
-const Multiplayer = ({ onBack, initialMode = 'casual', initialBoardType, initialGameTime, matchId: urlMatchId, inviteCode: urlInviteCode }) => {
+const MultiplayerMenu = ({ user, activeMatch, onQuickPlay, onFriend, onResume, onBack }) => (
+  <section className="multiplayer-lobby multiplayer-menu">
+    <div className="lobby-header">
+      <button className="back-button" onClick={onBack} aria-label="Back to menu">
+        <IoArrowBack />
+      </button>
+      <div className="lobby-title">
+        <h2>Multiplayer</h2>
+        <span className="mode-badge">1v1</span>
+      </div>
+    </div>
+
+    <div className="lobby-content">
+      <div className="menu-intro">
+        <h1>Play head-to-head</h1>
+        <p>Same board, same timer. Find more words than your opponent.</p>
+      </div>
+
+      {activeMatch && (
+        <button className="resume-banner" onClick={onResume}>
+          <IoPlayCircle className="menu-icon" />
+          <span>
+            <strong>Resume match</strong>
+            <small>
+              {getBoardLabel(activeMatch.board_type)} · {formatMatchTime(activeMatch.game_time)} · {activeMatch.status}
+            </small>
+          </span>
+        </button>
+      )}
+
+      <div className="menu-cards">
+        <button className="menu-card" onClick={onQuickPlay} disabled={!user}>
+          <IoFlash className="menu-icon" />
+          <h3>Quick Play</h3>
+          <p>Get matched with the next available player.</p>
+          <span className="menu-cta">Find opponent →</span>
+        </button>
+
+        <button className="menu-card" onClick={onFriend} disabled={!user}>
+          <IoPeople className="menu-icon" />
+          <h3>Invite a Friend</h3>
+          <p>Create a private match and share a six-character code.</p>
+          <span className="menu-cta">Create invite →</span>
+        </button>
+      </div>
+
+      {!user && (
+        <p className="menu-note">Sign in from the navigation bar to play multiplayer.</p>
+      )}
+    </div>
+  </section>
+)
+
+const Multiplayer = ({
+  onBack,
+  initialMode = 'menu',
+  initialBoardType,
+  initialGameTime,
+  matchId: urlMatchId,
+  inviteCode: urlInviteCode,
+}) => {
   const { user } = useAuth()
+  const { englishWords, wordStarts, loading: dictionaryLoading, error: dictionaryError } = useLoad()
   const [phase, setPhase] = useState('lobby') // 'lobby' | 'playing' | 'results'
+  const [mode, setMode] = useState(initialMode || 'menu')
   const [matchId, setMatchId] = useState(urlMatchId || null)
   const [inviteCode, setInviteCode] = useState(urlInviteCode || null)
   const [gameResult, setGameResult] = useState(null)
-  const [error, setError] = useState(null)
+  const [activeMatch, setActiveMatch] = useState(null)
 
-  // Listen for game start event from lobby
+  // Offer a way back into a match that was left open (refresh, tab switch).
   useEffect(() => {
-    const handler = (e) => {
-      const { matchId: newMatchId } = e.detail
+    const onMenu = phase === 'lobby' && mode === 'menu' && !matchId && !inviteCode
+    if (!user || !onMenu) return undefined
+    let cancelled = false
+    fetchMyActiveMatch()
+      .then((match) => { if (!cancelled) setActiveMatch(match) })
+      .catch(() => { if (!cancelled) setActiveMatch(null) })
+    return () => { cancelled = true }
+  }, [user, phase, mode, matchId, inviteCode])
+
+  // The lobby dispatches this once the countdown reaches zero.
+  useEffect(() => {
+    const handler = (event) => {
+      const { matchId: newMatchId } = event.detail || {}
+      if (!newMatchId) return
       setMatchId(newMatchId)
       setPhase('playing')
     }
@@ -25,97 +101,120 @@ const Multiplayer = ({ onBack, initialMode = 'casual', initialBoardType, initial
     return () => window.removeEventListener('multiplayer:start', handler)
   }, [])
 
-  const handleLobbyBack = useCallback(() => {
+  const clearEntryQuery = useCallback(() => {
+    if (window.location.search) {
+      window.history.replaceState({}, '', '/multiplayer')
+    }
+  }, [])
+
+  const returnToMenu = useCallback(() => {
+    clearEntryQuery()
     setPhase('lobby')
+    setMode('menu')
     setMatchId(null)
     setInviteCode(null)
-    onBack()
-  }, [onBack])
+    setGameResult(null)
+  }, [clearEntryQuery])
 
-  const handleGameEnd = useCallback(async (result) => {
+  const handleGameEnd = useCallback((result) => {
     setGameResult(result)
     setPhase('results')
   }, [])
 
-  const handlePlayAgain = useCallback(() => {
-    // For play again, create a new match with same settings
-    setPhase('lobby')
+  const handleSelectMode = useCallback((nextMode) => {
+    clearEntryQuery()
+    setMode(nextMode)
     setMatchId(null)
+    setInviteCode(null)
     setGameResult(null)
-  }, [])
-
-  const handleResultsBack = useCallback(() => {
     setPhase('lobby')
-    setMatchId(null)
+  }, [clearEntryQuery])
+
+  const handleResume = useCallback(() => {
+    if (!activeMatch) return
+    setMatchId(activeMatch.id)
+    setInviteCode(null)
+    setMode(activeMatch.mode || 'quick')
     setGameResult(null)
-    onBack()
-  }, [onBack])
+    setPhase(activeMatch.status === 'playing' ? 'playing' : 'lobby')
+  }, [activeMatch])
 
-  // If we have a matchId but no phase change happened, we might be rejoining
-  useEffect(() => {
-    if (matchId && phase === 'lobby') {
-      // Check if match is already playing/finished
-      const check = async () => {
-        try {
-          const data = await fetchMatchWithWords(matchId)
-          if (data.status === 'playing') {
-            setPhase('playing')
-          } else if (data.status === 'finished') {
-            // Build result from match data
-            const me = data.match_players?.find(p => p.user_id === user?.id)
-            const opp = data.match_players?.find(p => p.user_id !== user?.id)
-            setGameResult({
-              score: me?.score || 0,
-              foundWords: me?.words_list || [],
-              allPossibleWords: [], // Would need solver
-              totalPossibleScore: 0,
-              boardLetters: data.board_letters,
-              boardType: data.board_type,
-              gameTime: data.game_time,
-              isMultiplayer: true,
-              opponentScore: opp?.score || 0,
-              opponentWords: opp?.words_list || [],
-              winnerId: data.winner_id,
-            })
-            setPhase('results')
-          }
-        } catch (e) {
-          console.error('Failed to check match status:', e)
-        }
-      }
-      check()
-    }
-  }, [matchId, phase, user?.id])
-
-  if (error) {
+  if (!user) {
     return (
-      <div className="multiplayer-error">
-        <h3>Error</h3>
-        <p>{error}</p>
-        <button className="btn-primary" onClick={onBack}>Back to Menu</button>
-      </div>
+      <section className="multiplayer-lobby multiplayer-menu">
+        <div className="lobby-header">
+          <button className="back-button" onClick={onBack} aria-label="Back to menu">
+            <IoArrowBack />
+          </button>
+          <div className="lobby-title">
+            <h2>Multiplayer</h2>
+          </div>
+        </div>
+        <div className="lobby-content">
+          <p className="menu-note">Sign in from the navigation bar to play multiplayer.</p>
+          <button className="btn-secondary" onClick={onBack}>
+            <IoArrowBack /> Back to Menu
+          </button>
+        </div>
+      </section>
     )
   }
 
   if (phase === 'lobby') {
+    const showingMenu = !matchId && !inviteCode && mode === 'menu'
+
+    if (showingMenu) {
+      return (
+        <MultiplayerMenu
+          user={user}
+          activeMatch={activeMatch}
+          onQuickPlay={() => handleSelectMode('quick')}
+          onFriend={() => handleSelectMode('friend')}
+          onResume={handleResume}
+          onBack={onBack}
+        />
+      )
+    }
+
     return (
       <MultiplayerLobby
-        onBack={handleLobbyBack}
+        onBack={returnToMenu}
         matchId={matchId}
         inviteCode={inviteCode}
         boardType={initialBoardType}
         gameTime={initialGameTime}
-        mode={initialMode}
+        mode={mode}
       />
     )
   }
 
   if (phase === 'playing') {
+    if (dictionaryLoading) {
+      return (
+        <div className="multiplayer-lobby loading">
+          <div className="lobby-spinner" aria-hidden />
+          <p>Loading word list...</p>
+        </div>
+      )
+    }
+
+    if (dictionaryError) {
+      return (
+        <div className="multiplayer-lobby error">
+          <h3>Could not load the word list</h3>
+          <p>{dictionaryError}</p>
+          <button className="btn-primary" onClick={returnToMenu}>Back to Menu</button>
+        </div>
+      )
+    }
+
     return (
       <MultiplayerPlay
         matchId={matchId}
-        onBack={handleLobbyBack}
+        onBack={returnToMenu}
         onGameEnd={handleGameEnd}
+        englishWords={englishWords}
+        wordStarts={wordStarts}
       />
     )
   }
@@ -124,8 +223,8 @@ const Multiplayer = ({ onBack, initialMode = 'casual', initialBoardType, initial
     return (
       <MultiplayerResults
         {...gameResult}
-        onPlayAgain={handlePlayAgain}
-        onBack={handleResultsBack}
+        onPlayAgain={returnToMenu}
+        onBack={returnToMenu}
         myUserId={user?.id}
       />
     )

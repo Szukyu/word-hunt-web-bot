@@ -1,6 +1,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import './Keymap.css'
 
+const KEY_CODE_MAP = {
+  'KeyQ': 'q', 'KeyW': 'w', 'KeyE': 'e', 'KeyR': 'r', 'KeyT': 't',
+  'KeyY': 'y', 'KeyU': 'u', 'KeyI': 'i', 'KeyO': 'o', 'KeyP': 'p',
+  'KeyA': 'a', 'KeyS': 's', 'KeyD': 'd', 'KeyF': 'f', 'KeyG': 'g',
+  'KeyH': 'h', 'KeyJ': 'j', 'KeyK': 'k', 'KeyL': 'l',
+  'KeyZ': 'z', 'KeyX': 'x', 'KeyC': 'c', 'KeyV': 'v', 'KeyB': 'b',
+  'KeyN': 'n', 'KeyM': 'm',
+  'Enter': 'Enter', 'Space': 'Space', 'Backspace': 'Backspace'
+};
+
 const Keymap = () => {
   const [flashingKeys, setFlashingKeys] = useState(new Set());
   const [word, setWord] = useState('');
@@ -21,16 +31,6 @@ const Keymap = () => {
     row4: [['Enter', 'Enter']]
   };
 
-  const keyCodeMap = {
-    'KeyQ': 'q', 'KeyW': 'w', 'KeyE': 'e', 'KeyR': 'r', 'KeyT': 't',
-    'KeyY': 'y', 'KeyU': 'u', 'KeyI': 'i', 'KeyO': 'o', 'KeyP': 'p',
-    'KeyA': 'a', 'KeyS': 's', 'KeyD': 'd', 'KeyF': 'f', 'KeyG': 'g',
-    'KeyH': 'h', 'KeyJ': 'j', 'KeyK': 'k', 'KeyL': 'l',
-    'KeyZ': 'z', 'KeyX': 'x', 'KeyC': 'c', 'KeyV': 'v', 'KeyB': 'b',
-    'KeyN': 'n', 'KeyM': 'm',
-    'Enter': 'Enter', 'Space': 'Space', 'Backspace': 'Backspace'
-  };
-
   const flashKey = useCallback((key) => {
     setFlashingKeys(prev => new Set([...prev, key]));
     setTimeout(() => {
@@ -43,7 +43,7 @@ const Keymap = () => {
   }, []);
 
   const handleKeyDown = useCallback((e) => {
-    const key = keyCodeMap[e.code];
+    const key = KEY_CODE_MAP[e.code];
     if (key) {
       console.log(key);
       
@@ -64,7 +64,7 @@ const Keymap = () => {
   }, [flashKey]);
 
   const handleKeyUp = useCallback((e) => {
-    const key = keyCodeMap[e.code];
+    const key = KEY_CODE_MAP[e.code];
     if (key) {
       setFlashingKeys(prev => {
         const newSet = new Set(prev);

@@ -135,9 +135,10 @@ export async function fetchMyActiveMatch() {
     .select('match_id, matches!inner(*)')
     .eq('user_id', userId)
     .in('matches.status', ['waiting', 'ready', 'countdown', 'playing'])
-    .maybeSingle()
+    .order('joined_at', { ascending: false })
+    .limit(1)
   if (error) throw error
-  return data?.matches ?? null
+  return data?.[0]?.matches ?? null
 }
 
 /** Fetch recent finished matches for current user */
@@ -277,45 +278,23 @@ export async function subscribeToInvites(onInvite) {
 
 // ----- Quick Play / Matchmaking -----
 
-/** Find a quick play opponent (casual, random board) */
+/** Find a quick play opponent, creating a waiting match when nobody is queued. */
 export async function findQuickMatch({ boardType = null, gameTime = 60 } = {}) {
   const userId = await getCurrentUserId()
   if (!userId) throw new Error('Not authenticated')
 
-  // Look for waiting match with same preferences
-  let query = supabase
-    .from('matches')
-    .select('id, board_type, board_letters, game_time, creator_id, invite_code')
-    .eq('status', 'waiting')
-    .eq('mode', 'casual')
-    .neq('creator_id', userId)
-    .is('invite_code', null) // not a friend invite
-    .order('created_at', { ascending: true })
-    .limit(1)
-
-  if (boardType) query = query.eq('board_type', boardType)
-  if (gameTime) query = query.eq('game_time', gameTime)
-
-  const { data: existing, error } = await query.maybeSingle()
-  if (error) throw error
-
-  if (existing) {
-    // Join existing match
-    await joinMatch({ matchId: existing.id })
-    return existing.id
-  }
-
-  // Create new match with random board
   const boardTypeFinal = boardType || [16, 20, 21, 25][Math.floor(Math.random() * 4)]
   const boardLetters = generateRandomBoard(boardTypeFinal)
 
-  const matchId = await createMatch({
-    boardType: boardTypeFinal,
-    boardLetters,
-    gameTime,
-    mode: 'casual',
+  // The RPC serializes matchmaking with an advisory lock so two clients cannot
+  // both decide that the queue is empty and create separate matches.
+  const { data, error } = await supabase.rpc('find_or_create_match', {
+    p_board_type: boardTypeFinal,
+    p_board_letters: boardLetters,
+    p_game_time: gameTime,
   })
-  return matchId
+  if (error) throw error
+  return data
 }
 
 /** Generate random board letters (client-side, mirrors server logic) */
@@ -338,7 +317,7 @@ function generateRandomBoard(boardType) {
 // ----- Friend Invite Helpers -----
 
 /** Create a friend invite match (returns invite code) */
-export async function createFriendInvite({ boardType, gameTime = 90 }) {
+export async function createFriendInvite({ boardType = 16, gameTime = 90 } = {}) {
   const boardLetters = generateRandomBoard(boardType)
   const matchId = await createMatch({
     boardType,

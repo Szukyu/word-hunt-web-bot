@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react'
-import { IoTrophy, IoPerson, IoCheckmarkCircle, IoClose, IoArrowBack, IoShare, IoCopy, IoTime, IoGameController, IoFlag, IoEye, IoEyeOff, IoDownload, IoRefresh } from 'react-icons/io5'
+import { useState, useMemo } from 'react'
+import { IoTrophy, IoPerson, IoCheckmarkCircle, IoArrowBack, IoShare, IoCopy, IoTime, IoGameController, IoFlag, IoEyeOff, IoRefresh } from 'react-icons/io5'
 import List from '../List/List'
 import { shareText, copyToClipboard } from '../../lib/share'
 import './MultiplayerResults.css'
@@ -9,20 +9,17 @@ const MultiplayerResults = ({
   foundWords, 
   allPossibleWords, 
   totalPossibleScore, 
-  boardLetters, 
   boardType, 
   gameTime, 
   onPlayAgain, 
   onBack,
   opponentScore = 0,
   opponentWords = [],
+  opponentWordsCount = null,
   winnerId = null,
-  isMultiplayer = true,
   myUserId = null,
 }) => {
-  const [showShare, setShowShare] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [viewMode, setViewMode] = useState('comparison') // 'comparison' | 'myWords' | 'allWords'
   const [activeTab, setActiveTab] = useState('overlap') // 'overlap' | 'uniqueMe' | 'uniqueOpp' | 'missed'
 
   const myWordsSet = useMemo(() => new Set(foundWords.map(w => w.word.toLowerCase())), [foundWords])
@@ -58,9 +55,13 @@ const MultiplayerResults = ({
 
   const myScore = score
   const myWordsCount = foundWords.length
-  const oppWordsCount = opponentWords.length
-  const isWinner = winnerId === myUserId
-  const isTie = winnerId === null && myScore === opponentScore
+  const oppWordsCount = opponentWordsCount ?? opponentWords.length
+  // Fall back to the local scores if the finish RPC response is unavailable.
+  const effectiveWinnerId = winnerId || (
+    myScore > opponentScore ? myUserId : opponentScore > myScore ? 'opponent' : null
+  )
+  const isWinner = effectiveWinnerId === myUserId
+  const isTie = effectiveWinnerId === null && myScore === opponentScore
 
   const pctScore = totalPossibleScore ? Math.round((myScore / totalPossibleScore) * 100) : 0
   const pctWords = allPossibleWords.length ? Math.round((myWordsCount / allPossibleWords.length) * 100) : 0

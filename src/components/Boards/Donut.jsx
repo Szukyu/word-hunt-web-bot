@@ -1,20 +1,10 @@
-import { useState, useEffect } from 'react';
 import Tile from "../Tile/Tile.jsx";
 import InvisibleTile from "../InvisibleTile/InvisibleTile.jsx";
 
 const Donut = ({ letters = '', positions = [], onTileClick, onTileMouseDown, onTileMouseEnter, onTileTouchStart, onTilePointerDown }) => {
-  const initializeTiles = () => {
-    if (letters && letters.length === 20) {
-      return letters.split('').map(letter => letter.toUpperCase());
-    }
-    return Array(20).fill(null);
-  };
-
-  const [tiles, setTiles] = useState(initializeTiles());
-
-  useEffect(() => {
-    setTiles(initializeTiles());
-  }, [letters]);
+  const tiles = letters && letters.length === 20
+    ? letters.split('').map(letter => letter.toUpperCase())
+    : Array(20).fill(null);
 
   const renderTile = (i) => {
     const isPart = positions.includes(i);
