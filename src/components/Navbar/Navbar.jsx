@@ -27,7 +27,7 @@ const Navbar = ({ onReset, onOpenTheme, onViewThemes, onLogin, user, onSignOut, 
             </button>
           )}
           {onViewMultiplayer && (
-            <button className="nav-pill" type="button" onClick={() => onViewMultiplayer('casual')} aria-label="Multiplayer">
+            <button className="nav-pill" type="button" onClick={() => onViewMultiplayer('menu')} aria-label="Multiplayer">
               <IoGameController className="nav-pill-icon" aria-hidden />
               Multiplayer
             </button>

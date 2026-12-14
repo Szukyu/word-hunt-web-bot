@@ -1,13 +1,14 @@
-import { useState, useCallback } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { MAX_LENGTH, DIRECTIONS, Letter, Board, Boarder, Donut, X} from '../utils/Board.jsx';
 
-const search = (englishWords, wordStarts) => {
+const useSearch = (englishWords, wordStarts) => {
   const [foundWords, setFoundWords] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState(null);
 
-  const validWordsOnly = new Set();
-  const valids = new Set();
+  // Refs keep the search bookkeeping stable across renders.
+  const validWordsOnlyRef = useRef(new Set());
+  const validsRef = useRef(new Set());
 
   const wordCompare = useCallback((a, b) => {
     if (a.word.length < b.word.length) return 1;
@@ -25,9 +26,9 @@ const search = (englishWords, wordStarts) => {
       return;
     }
 
-    if (englishWords.has(word) && !validWordsOnly.has(word)) {
-      validWordsOnly.add(word.toUpperCase());
-      valids.add({ pos: positions, word });
+    if (englishWords.has(word) && !validWordsOnlyRef.current.has(word)) {
+      validWordsOnlyRef.current.add(word.toUpperCase());
+      validsRef.current.add({ pos: positions, word });
     }
 
     if (length >= MAX_LENGTH) {
@@ -46,8 +47,8 @@ const search = (englishWords, wordStarts) => {
   }, [englishWords, wordStarts]);
 
   const findValidWords = useCallback((board) => {
-    validWordsOnly.clear();
-    valids.clear();
+    validWordsOnlyRef.current.clear();
+    validsRef.current.clear();
 
     board.lb.forEach(letter => {
       letter.markVisited();
@@ -55,7 +56,7 @@ const search = (englishWords, wordStarts) => {
       letter.visited = false;
     });
 
-    setFoundWords(Array.from(valids).sort(wordCompare));
+    setFoundWords(Array.from(validsRef.current).sort(wordCompare));
   }, [findValidFrom, wordCompare]);
 
   const searchWords = useCallback((letters) => {
@@ -98,4 +99,4 @@ const search = (englishWords, wordStarts) => {
   return { foundWords, isSearching, searchError, searchWords };
 };
 
-export default search;
+export default useSearch;

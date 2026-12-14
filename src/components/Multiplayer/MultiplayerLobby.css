@@ -241,6 +241,19 @@
   white-space: nowrap;
 }
 
+.invite-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: #ff8a8a;
+}
+
+.lobby-action-error {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #ff8a8a;
+  text-align: center;
+}
+
 /* Players Area */
 .players-area {
   display: grid;

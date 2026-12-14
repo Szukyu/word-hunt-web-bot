@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { fetchGlobalLeaderboard, fetchMyGlobalRank, fetchMyBestGame, BOARD_LABELS } from '../../lib/leaderboard'
-import { fetchFriendIdsWithSelf, fetchFriendIds, sendFriendRequest, lookupUserByUsername, fetchPendingRequests } from '../../lib/friends'
+import { fetchFriendIdsWithSelf, fetchFriendIds, sendFriendRequest, lookupUserByUsername } from '../../lib/friends'
 import './Leaderboard.css'
 
 function RankBadge({ rank }) {

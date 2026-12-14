@@ -12,11 +12,33 @@ import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { ThemeProvider } from './themes/ThemeContext.jsx';
 import { ensureTodaysDailyPuzzles } from './lib/daily.js';
 
+const readMultiplayerEntry = () => {
+  const params = new URLSearchParams(window.location.search);
+  const inviteCode = params.get('invite');
+  const matchId = params.get('match');
+  const boardType = Number(params.get('board'));
+  const gameTime = Number(params.get('time'));
+  return {
+    mode: 'menu',
+    inviteCode,
+    matchId,
+    boardType: Number.isFinite(boardType) && boardType > 0 ? boardType : null,
+    gameTime: Number.isFinite(gameTime) && gameTime > 0 ? gameTime : null,
+  };
+};
+
 const AppContent = () => {
   const { user, signOut } = useAuth();
   const [resetKey, setResetKey] = useState(0);
   const [showAuth, setShowAuth] = useState(false);
-  const [view, setView] = useState('option');
+  const [multiplayerEntry, setMultiplayerEntry] = useState(readMultiplayerEntry);
+  const [view, setView] = useState(() => {
+    const entry = readMultiplayerEntry();
+    if (window.location.pathname === '/multiplayer' || entry.inviteCode || entry.matchId) {
+      return 'multiplayer';
+    }
+    return 'option';
+  });
 
   const resetOption = () => {
     setResetKey(prev => prev + 1);
@@ -28,7 +50,9 @@ const AppContent = () => {
 
   const handleCloseAuth = () => {
     setShowAuth(false);
-    setView('option');
+    // Resume an invite/match deep link, or the multiplayer gate, after sign-in.
+    const pendingEntry = multiplayerEntry?.inviteCode || multiplayerEntry?.matchId;
+    setView(view === 'multiplayer' || pendingEntry ? 'multiplayer' : 'option');
   };
 
   const handleSignOut = () => {
@@ -68,14 +92,22 @@ const AppContent = () => {
     if (window.location.pathname !== '/leaderboard') window.history.pushState({}, '', '/leaderboard');
   };
 
-  const handleViewMultiplayer = (mode = 'casual', boardType = null, gameTime = null) => {
+  const handleViewMultiplayer = (mode = 'menu', boardType = null, gameTime = null) => {
     setShowAuth(false);
+    setMultiplayerEntry({ mode, boardType, gameTime, inviteCode: null, matchId: null });
     setView('multiplayer');
-    // Pass mode via sessionStorage for the Multiplayer component to read
-    sessionStorage.setItem('multiplayer_mode', mode)
-    if (boardType) sessionStorage.setItem('multiplayer_boardType', String(boardType))
-    if (gameTime) sessionStorage.setItem('multiplayer_gameTime', String(gameTime))
-    if (window.location.pathname !== '/multiplayer') window.history.pushState({}, '', '/multiplayer');
+    if (window.location.pathname !== '/multiplayer' || window.location.search) {
+      window.history.pushState({}, '', '/multiplayer');
+    }
+  };
+
+  const handleBackFromMultiplayer = () => {
+    setMultiplayerEntry({ mode: 'menu', boardType: null, gameTime: null, inviteCode: null, matchId: null });
+    setShowAuth(false);
+    setView('option');
+    if (window.location.pathname !== '/' || window.location.search) {
+      window.history.pushState({}, '', '/');
+    }
   };
 
   // Ensure today's daily puzzle exists even if user never opens Daily view (first app load creates it)
@@ -105,15 +137,17 @@ const AppContent = () => {
     if (view === 'daily') return <Daily />;
     if (view === 'leaderboard') return <Leaderboard onBack={handleBackToOption} />;
     if (view === 'multiplayer') {
-      // Read mode params from sessionStorage
-      const mode = sessionStorage.getItem('multiplayer_mode') || 'casual'
-      const boardType = sessionStorage.getItem('multiplayer_boardType') ? parseInt(sessionStorage.getItem('multiplayer_boardType'), 10) : null
-      const gameTime = sessionStorage.getItem('multiplayer_gameTime') ? parseInt(sessionStorage.getItem('multiplayer_gameTime'), 10) : null
-      // Clear after reading
-      sessionStorage.removeItem('multiplayer_mode')
-      sessionStorage.removeItem('multiplayer_boardType')
-      sessionStorage.removeItem('multiplayer_gameTime')
-      return <Multiplayer onBack={handleBackToOption} initialMode={mode} initialBoardType={boardType} initialGameTime={gameTime} />
+      return (
+        <Multiplayer
+          key={`${multiplayerEntry?.mode || 'menu'}:${multiplayerEntry?.matchId || ''}:${multiplayerEntry?.inviteCode || ''}`}
+          onBack={handleBackFromMultiplayer}
+          initialMode={multiplayerEntry?.mode || 'menu'}
+          initialBoardType={multiplayerEntry?.boardType ?? null}
+          initialGameTime={multiplayerEntry?.gameTime ?? null}
+          matchId={multiplayerEntry?.matchId || null}
+          inviteCode={multiplayerEntry?.inviteCode || null}
+        />
+      )
     }
     return <Option key={resetKey} />;
   };

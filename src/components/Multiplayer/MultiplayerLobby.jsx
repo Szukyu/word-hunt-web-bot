@@ -1,212 +1,341 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
-import { IoPersonAdd, IoClose, IoTimer, IoGameController, IoRefresh, IoArrowBack, IoLockClosed, IoShare, IoCopy, IoCheckmarkCircle, IoTime, IoPerson, IoTrophy, IoInformationCircle } from 'react-icons/io5'
-import { subscribeToMatch, createMatch, joinMatch, setMatchReady, startMatch, abandonMatch, findQuickMatch, createFriendInvite, acceptFriendInvite, getBoardLabel, formatMatchTime, MATCH_STATUS } from '../../lib/multiplayer'
+import { useState, useEffect, useRef } from 'react'
+import {
+  IoPersonAdd, IoClose, IoTimer, IoGameController, IoArrowBack, IoLockClosed,
+  IoShare, IoCopy, IoCheckmarkCircle, IoTrophy,
+} from 'react-icons/io5'
+import {
+  fetchMatch, subscribeToMatch, createMatch, joinMatch, setMatchReady, startMatch,
+  abandonMatch, findQuickMatch, createFriendInvite, getBoardLabel, formatMatchTime,
+} from '../../lib/multiplayer'
+import { copyToClipboard } from '../../lib/share'
 import { useAuth } from '../../context/AuthContext'
 import './MultiplayerLobby.css'
 
-const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initialInviteCode, boardType: initialBoardType, gameTime: initialGameTime, mode: initialMode = 'casual' }) => {
+const COUNTDOWN_MS = 3000
+
+const MODE_LABELS = {
+  quick: 'Quick Play',
+  friend: 'Friend Match',
+  casual: 'Casual Match',
+  ranked: 'Ranked Match',
+}
+
+// Mirrors the server-side frequency weighting for casual match boards.
+function generateRandomBoard(boardType) {
+  const letters = 'abcdefghijklmnopqrstuvwxyz'
+  const FREQ = [0.08167,0.01492,0.02782,0.04253,0.12702,0.02228,0.02015,0.06094,0.06966,0.00153,0.00772,0.04025,0.02406,0.06749,0.07507,0.01929,0.00095,0.05987,0.06327,0.09056,0.02758,0.00978,0.02360,0.00150,0.01974,0.00074]
+  const cumulative = []
+  let sum = 0
+  for (const f of FREQ) { sum += f; cumulative.push(sum) }
+  const total = cumulative[cumulative.length - 1]
+  let board = ''
+  for (let i = 0; i < boardType; i++) {
+    const r = Math.random() * total
+    const idx = cumulative.findIndex((w) => r <= w)
+    board += letters[idx]
+  }
+  return board
+}
+
+const MultiplayerLobby = ({
+  onBack,
+  matchId: initialMatchId,
+  inviteCode: initialInviteCode,
+  boardType: initialBoardType,
+  gameTime: initialGameTime,
+  mode: initialMode = 'casual',
+}) => {
   const { user } = useAuth()
+  const myUserId = user?.id
+
   const [match, setMatch] = useState(null)
   const [players, setPlayers] = useState([])
   const [mySlot, setMySlot] = useState(null)
   const [status, setStatus] = useState('connecting')
   const [countdown, setCountdown] = useState(null)
   const [error, setError] = useState(null)
+  const [actionError, setActionError] = useState(null)
   const [showInvite, setShowInvite] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [isCreating, setIsCreating] = useState(false)
-  const [isJoining, setIsJoining] = useState(false)
-  const [inviteCodeInput, setInviteCodeInput] = useState('')
+  const [copyError, setCopyError] = useState(null)
+  const [busyLabel, setBusyLabel] = useState('Connecting...')
 
-  const countdownRef = useRef(null)
-  const unsubscribeRef = useRef(null)
-  const myUserIdRef = useRef(user?.id)
+  // StrictMode mounts effects twice in development. Reuse the in-flight
+  // create/join promise so we do not create two matches.
+  const initRef = useRef({ key: null, promise: null })
+  const initKey = [
+    initialMatchId,
+    initialInviteCode,
+    initialBoardType,
+    initialGameTime,
+    initialMode,
+    myUserId,
+  ].join('|')
 
-  // Initialize: create or join match
   useEffect(() => {
     let mounted = true
-    const init = async () => {
-      try {
-        let matchId = initialMatchId
-        let inviteCode = initialInviteCode
+    let countdownTimer = null
+    let pollTimer = null
+    let unsubscribe = null
+    let navigated = false
+    let terminalStatus = false
+    let activeMatchId = null
+    let latestStatus = 'connecting'
 
-        // If invite code in URL, use it
-        if (!matchId && !inviteCode) {
-          const params = new URLSearchParams(window.location.search)
-          if (params.get('invite')) inviteCode = params.get('invite')
-          if (params.get('match')) matchId = params.get('match')
-        }
+    const stopCountdown = () => {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
+      setCountdown(null)
+    }
 
-        if (inviteCode) {
-          setIsJoining(true)
-          matchId = await joinMatch({ inviteCode })
-        } else if (matchId) {
-          setIsJoining(true)
-          await joinMatch({ matchId })
-        } else if (initialMode === 'friend') {
-          setIsCreating(true)
-          const { matchId: newMatchId, inviteCode: newCode } = await createFriendInvite({
-            boardType: initialBoardType || 16,
-            gameTime: initialGameTime || 90,
+    const markTerminal = (status) => {
+      if (!['finished', 'cancelled', 'abandoned'].includes(status)) return false
+      terminalStatus = true
+      stopCountdown()
+      return true
+    }
+
+    const goToGame = (matchId) => {
+      if (!mounted || navigated || terminalStatus) return
+      navigated = true
+      if (unsubscribe) { unsubscribe(); unsubscribe = null }
+      stopCountdown()
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+      window.dispatchEvent(new CustomEvent('multiplayer:start', { detail: { matchId } }))
+    }
+
+    const beginCountdown = (startedAt, matchId) => {
+      if (terminalStatus) return
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null }
+      const start = new Date(startedAt).getTime()
+      if (!Number.isFinite(start)) {
+        startMatch(matchId)
+          .catch((e) => console.warn('[multiplayer] startMatch failed:', e))
+          .finally(() => goToGame(matchId))
+        return
+      }
+
+      const tick = () => {
+        if (!mounted || navigated || terminalStatus) return
+        const remaining = Math.max(0, Math.ceil((COUNTDOWN_MS - (Date.now() - start)) / 1000))
+        setCountdown(remaining)
+        if (remaining > 0) return
+
+        stopCountdown()
+
+        // Either player may promote the countdown to "playing"; the RPC is
+        // idempotent and the first call wins.
+        startMatch(matchId)
+          .catch((e) => {
+            const message = e?.message || ''
+            // Another client may have already started or cancelled the match.
+            if (!/not in countdown|not in progress|not found|no longer/i.test(message)) {
+              console.warn('[multiplayer] startMatch failed:', e)
+            }
           })
-          matchId = newMatchId
-          inviteCode = newCode
-          if (mounted) setShowInvite(true)
-        } else if (initialMode === 'quick') {
-          setIsCreating(true)
-          matchId = await findQuickMatch({ boardType: initialBoardType, gameTime: initialGameTime })
-        } else {
-          // Default: create casual match
-          setIsCreating(true)
-          const boardLetters = generateRandomBoard(initialBoardType || 16)
-          matchId = await createMatch({
-            boardType: initialBoardType || 16,
-            boardLetters,
-            gameTime: initialGameTime || 60,
-            mode: initialMode,
-          })
-        }
+          .finally(() => goToGame(matchId))
+      }
 
-        if (!mounted) return
-        await loadMatch(matchId)
-        subscribe(matchId)
-      } catch (e) {
-        if (mounted) setError(e.message || 'Failed to join match')
-      } finally {
-        if (mounted) {
-          setIsCreating(false)
-          setIsJoining(false)
+      tick()
+      if (!navigated) countdownTimer = setInterval(tick, 100)
+    }
+
+    const applyMatch = (data) => {
+      if (!mounted) return
+      latestStatus = data.status
+      setMatch(data)
+      setPlayers(data.match_players || [])
+      const me = data.match_players?.find((p) => p.user_id === myUserId)
+      setMySlot(me?.slot ?? null)
+      setStatus(data.status)
+      setBusyLabel(null)
+      if (markTerminal(data.status)) return
+      if (data.status === 'countdown') beginCountdown(data.started_at, data.id)
+      if (data.status === 'playing') goToGame(data.id)
+    }
+
+    const subscribe = (matchId) => {
+      unsubscribe = subscribeToMatch(matchId, {
+        onMatchUpdate: (newMatch) => {
+          if (!mounted) return
+          latestStatus = newMatch.status
+          setMatch((prev) => (prev ? { ...prev, ...newMatch } : newMatch))
+          setStatus(newMatch.status)
+          if (markTerminal(newMatch.status)) return
+          if (newMatch.status === 'countdown') beginCountdown(newMatch.started_at, matchId)
+          if (newMatch.status === 'playing') goToGame(matchId)
+        },
+        onPlayerUpdate: (player) => {
+          setPlayers((prev) => prev.map((p) => (p.id === player.id ? { ...p, ...player } : p)))
+          if (player.user_id === myUserId) setMySlot(player.slot)
+        },
+        onPlayerJoin: (player) => {
+          setPlayers((prev) => (
+            prev.some((p) => p.id === player.id) ? prev : [...prev, player]
+          ))
+          // Realtime payloads do not include joined profile rows.
+          fetchMatch(matchId)
+            .then((data) => { if (mounted) setPlayers(data.match_players || []) })
+            .catch(() => {})
+        },
+        onPlayerLeave: (userId) => {
+          setPlayers((prev) => prev.filter((p) => p.user_id !== userId))
+        },
+      })
+    }
+
+    const resolveMatch = async () => {
+      let matchId = initialMatchId
+      let inviteCode = initialInviteCode
+
+      if (inviteCode) {
+        return { matchId: await joinMatch({ inviteCode }), inviteCode, mode: 'friend' }
+      }
+      if (matchId) {
+        return { matchId: await joinMatch({ matchId }), inviteCode: null, mode: initialMode }
+      }
+      if (initialMode === 'friend') {
+        const created = await createFriendInvite({
+          boardType: initialBoardType || 16,
+          gameTime: initialGameTime || 90,
+        })
+        return { ...created, mode: 'friend' }
+      }
+      if (initialMode === 'quick') {
+        return {
+          matchId: await findQuickMatch({
+            boardType: initialBoardType,
+            gameTime: initialGameTime,
+          }),
+          inviteCode: null,
+          mode: 'quick',
         }
       }
+
+      const boardLetters = generateRandomBoard(initialBoardType || 16)
+      return {
+        matchId: await createMatch({
+          boardType: initialBoardType || 16,
+          boardLetters,
+          gameTime: initialGameTime || 60,
+          mode: 'casual',
+        }),
+        inviteCode: null,
+        mode: 'casual',
+      }
     }
+
+    const init = async () => {
+      if (initialInviteCode || initialMatchId) setBusyLabel('Joining match...')
+      else if (initialMode === 'quick') setBusyLabel('Finding opponent...')
+      else if (initialMode === 'friend') setBusyLabel('Creating invite...')
+      else setBusyLabel('Creating match...')
+
+      try {
+        let promise = initRef.current.promise
+        if (initRef.current.key !== initKey) {
+          promise = resolveMatch()
+          initRef.current = { key: initKey, promise }
+        }
+
+        const result = await promise
+        if (!mounted) return
+        activeMatchId = result.matchId
+
+        const data = await fetchMatch(result.matchId)
+        if (!mounted) return
+
+        subscribe(result.matchId)
+        applyMatch(data)
+
+        // Fallback for projects where Realtime is not enabled yet: poll the
+        // match row while waiting so joins/countdowns still progress.
+        pollTimer = setInterval(async () => {
+          if (!mounted || navigated) return
+          try {
+            const fresh = await fetchMatch(result.matchId)
+            if (mounted && !navigated) applyMatch(fresh)
+          } catch {
+            // Transient fetch failures are fine; realtime is the primary path.
+          }
+        }, 5000)
+
+        if (result.mode === 'friend' && result.inviteCode) setShowInvite(true)
+      } catch (e) {
+        if (!mounted) return
+        setBusyLabel(null)
+        setError(e.message || 'Failed to join match')
+      }
+    }
+
     init()
+
     return () => {
       mounted = false
-      if (unsubscribeRef.current) unsubscribeRef.current()
-      if (countdownRef.current) clearInterval(countdownRef.current)
-    }
-  }, [initialMatchId, initialInviteCode, initialBoardType, initialGameTime, initialMode])
-
-  const loadMatch = async (matchId) => {
-    const { fetchMatch } = await import('../../lib/multiplayer')
-    const data = await fetchMatch(matchId)
-    if (!data) throw new Error('Match not found')
-    setMatch(data)
-    setPlayers(data.match_players || [])
-    const me = data.match_players?.find(p => p.user_id === myUserIdRef.current)
-    if (me) setMySlot(me.slot)
-    setStatus(data.status)
-    if (data.status === 'countdown') startCountdown(data.started_at)
-  }
-
-  const subscribe = (matchId) => {
-    unsubscribeRef.current = subscribeToMatch(matchId, {
-      onMatchUpdate: (newMatch) => {
-        setMatch(newMatch)
-        setStatus(newMatch.status)
-        if (newMatch.status === 'countdown') startCountdown(newMatch.started_at)
-        if (newMatch.status === 'playing') navigateToGame()
-      },
-      onPlayerUpdate: (player) => {
-        setPlayers(prev => prev.map(p => p.id === player.id ? player : p))
-        if (player.user_id === myUserIdRef.current) setMySlot(player.slot)
-      },
-      onPlayerJoin: (player) => {
-        setPlayers(prev => [...prev, player])
-      },
-      onPlayerLeave: (userId) => {
-        setPlayers(prev => prev.filter(p => p.user_id !== userId))
-      },
-      onStatusChange: (newStatus) => {
-        setStatus(newStatus)
-        if (newStatus === 'countdown') startCountdown(match?.started_at)
-        if (newStatus === 'playing') navigateToGame()
-      },
-    })
-  }
-
-  const startCountdown = (startedAt) => {
-    if (countdownRef.current) clearInterval(countdownRef.current)
-    const start = new Date(startedAt).getTime()
-    const duration = 3000 // 3 seconds countdown
-    countdownRef.current = setInterval(() => {
-      const elapsed = Date.now() - start
-      const remaining = Math.max(0, Math.ceil((duration - elapsed) / 1000))
-      setCountdown(remaining)
-      if (remaining <= 0) {
-        clearInterval(countdownRef.current)
-        setCountdown(null)
+      if (unsubscribe) unsubscribe()
+      if (countdownTimer) clearInterval(countdownTimer)
+      if (pollTimer) clearInterval(pollTimer)
+      // If the user navigates away (browser back, tab to menu) before the
+      // match starts, don't leave the opponent waiting forever.
+      if (!navigated && activeMatchId && ['waiting', 'ready', 'countdown'].includes(latestStatus)) {
+        abandonMatch(activeMatchId).catch(() => {})
       }
-    }, 100)
-  }
-
-  const navigateToGame = () => {
-    if (unsubscribeRef.current) unsubscribeRef.current()
-    if (countdownRef.current) clearInterval(countdownRef.current)
-    // Navigate to game view - parent will handle routing
-    window.dispatchEvent(new CustomEvent('multiplayer:start', { detail: { matchId: match.id } }))
-  }
+    }
+  }, [initKey, initialMatchId, initialInviteCode, initialBoardType, initialGameTime, initialMode, myUserId])
 
   const handleReady = async () => {
     if (!match) return
+    setActionError(null)
     try {
       await setMatchReady(match.id, true)
     } catch (e) {
-      setError(e.message)
+      setActionError(e.message || 'Could not update ready state')
     }
   }
 
   const handleUnready = async () => {
     if (!match) return
+    setActionError(null)
     try {
       await setMatchReady(match.id, false)
     } catch (e) {
-      setError(e.message)
+      setActionError(e.message || 'Could not update ready state')
     }
   }
 
   const handleLeave = async () => {
-    if (!match) return onBack()
-    if (match.status === 'playing') {
-      await abandonMatch(match.id)
-    } else {
-      // Just leave lobby
-      // TODO: call abandonMatch or delete match_players row
+    if (match && ['waiting', 'ready', 'countdown', 'playing'].includes(status)) {
+      try {
+        await abandonMatch(match.id)
+      } catch (e) {
+        console.warn('[multiplayer] abandonMatch failed:', e)
+      }
     }
     onBack()
   }
 
   const copyInviteLink = async () => {
     if (!match?.invite_code) return
-    const link = `${window.location.origin}?invite=${match.invite_code}`
-    await navigator.clipboard.writeText(link)
+    const link = `${window.location.origin}/multiplayer?invite=${match.invite_code}`
+    let ok = false
+    try {
+      ok = await copyToClipboard(link)
+    } catch {
+      ok = false
+    }
+    if (!ok) {
+      setCopyError('Copy failed — select the code or link manually.')
+      return
+    }
+    setCopyError(null)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const getOpponent = () => players.find(p => p.user_id !== myUserIdRef.current)
-  const getMe = () => players.find(p => p.user_id === myUserIdRef.current)
-  const isCreator = mySlot === 0
-  const bothReady = players.length === 2 && players.every(p => p.is_ready)
-  const opponent = getOpponent()
-  const me = getMe()
-
-  // Status display helpers
-  const statusLabels = {
-    waiting: 'Waiting for opponent...',
-    ready: bothReady ? 'Both ready! Starting...' : 'Waiting for both players to ready up',
-    countdown: `Game starts in ${countdown}...`,
-    playing: 'Game in progress...',
-    finished: 'Game finished',
-    cancelled: 'Match cancelled',
-    abandoned: 'Match abandoned',
-  }
-
-  if (isCreating || isJoining) {
+  if (busyLabel && !match && !error) {
     return (
       <div className="multiplayer-lobby loading">
         <div className="lobby-spinner" aria-hidden />
-        <p>{isCreating ? 'Creating match...' : 'Joining match...'}</p>
+        <p>{busyLabel}</p>
       </div>
     )
   }
@@ -215,7 +344,7 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
     return (
       <div className="multiplayer-lobby error">
         <IoClose className="error-icon" />
-        <h3>Error</h3>
+        <h3>Multiplayer error</h3>
         <p>{error}</p>
         <button className="btn-primary" onClick={onBack}>Back to Menu</button>
       </div>
@@ -224,7 +353,69 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
 
   if (!match) return null
 
+  const mode = initialMode === 'quick' ? 'quick' : (match.mode || initialMode)
+  const host = players.find((p) => p.slot === 0)
+  const opponent = players.find((p) => p.slot === 1)
+  const me = players.find((p) => p.user_id === myUserId)
+  const isCreator = mySlot === 0
+  const bothReady = players.length === 2 && players.every((p) => p.is_ready)
   const isFinished = ['finished', 'cancelled', 'abandoned'].includes(status)
+
+  const statusLabels = {
+    waiting: 'Waiting for opponent...',
+    ready: bothReady ? 'Both ready! Starting...' : 'Waiting for both players to ready up',
+    countdown: `Game starts in ${countdown ?? 3}...`,
+    playing: 'Game in progress...',
+    finished: 'Game finished',
+    cancelled: 'Match cancelled',
+    abandoned: 'Match abandoned',
+  }
+
+  const inviteLink = match.invite_code
+    ? `${window.location.origin}/multiplayer?invite=${match.invite_code}`
+    : ''
+
+  const renderPlayer = (player, slot, label) => {
+    const isMe = player?.user_id === myUserId
+    return (
+      <div className={`player-slot slot-${slot} ${isMe ? 'me' : ''} ${player ? 'filled' : 'empty'}`}>
+        <div className="slot-label">{label}</div>
+        {player ? (
+          <div className="player-card">
+            <div className="player-avatar">
+              {player.profiles?.username?.[0]?.toUpperCase() || '?'}
+            </div>
+            <div className="player-info">
+              <div className="player-name">
+                {player.profiles?.username || 'Unknown'}
+                {isMe && <span className="you-badge">You</span>}
+              </div>
+              <div className="player-status">
+                {status === 'waiting' || status === 'ready' ? (
+                  <>
+                    <span className={`ready-indicator ${player.is_ready ? 'ready' : ''}`} />
+                    {player.is_ready ? 'Ready' : 'Not ready'}
+                  </>
+                ) : (
+                  status
+                )}
+              </div>
+            </div>
+            {isMe && status !== 'playing' && !isFinished && (
+              <button className="ready-btn" onClick={player.is_ready ? handleUnready : handleReady}>
+                {player.is_ready ? 'Unready' : 'Ready'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="empty-slot">
+            <IoPersonAdd />
+            <span>Waiting for opponent...</span>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <section className="multiplayer-lobby">
@@ -233,7 +424,7 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
           <IoArrowBack />
         </button>
         <div className="lobby-title">
-          <h2>{mode === 'friend' ? 'Friend Match' : mode === 'quick' ? 'Quick Play' : 'Multiplayer'}</h2>
+          <h2>{MODE_LABELS[mode] || 'Multiplayer'}</h2>
           <span className="mode-badge">{mode}</span>
         </div>
         <div className="lobby-meta">
@@ -244,7 +435,7 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
 
       <div className="lobby-content">
         {/* Invite Code Panel */}
-        {(mode === 'friend' || status === 'waiting') && match.invite_code && (
+        {match.invite_code && (
           <div className={`invite-panel ${showInvite ? 'open' : ''}`}>
             <div className="invite-header" onClick={() => setShowInvite(!showInvite)}>
               <span>{showInvite ? 'Hide' : 'Share'} Invite Code</span>
@@ -260,9 +451,10 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
                 </div>
                 <p className="invite-hint">Send this code to a friend or share the link:</p>
                 <div className="invite-link">
-                  <input readOnly value={`${window.location.origin}?invite=${match.invite_code}`} />
+                  <input readOnly value={inviteLink} />
                   <button onClick={copyInviteLink}>{copied ? 'Copied!' : 'Copy'}</button>
                 </div>
+                {copyError && <p className="invite-error">{copyError}</p>}
               </div>
             )}
           </div>
@@ -270,81 +462,8 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
 
         {/* Player Slots */}
         <div className="players-area">
-          {/* Slot 0 (Creator) */}
-          <div className={`player-slot slot-0 ${me?.slot === 0 ? 'me' : ''} ${players.find(p => p.slot === 0) ? 'filled' : 'empty'}`}>
-            <div className="slot-label">Host</div>
-            {players.find(p => p.slot === 0) ? (
-              <div className="player-card">
-                <div className="player-avatar">
-                  {players[0]?.profiles?.username?.[0]?.toUpperCase() || '?'}
-                </div>
-                <div className="player-info">
-                  <div className="player-name">
-                    {players[0]?.profiles?.username || 'Unknown'}
-                    {players[0].user_id === myUserIdRef.current && <span className="you-badge">You</span>}
-                  </div>
-                  <div className="player-status">
-                    {status === 'waiting' || status === 'ready' ? (
-                      <>
-                        <span className={`ready-indicator ${players[0].is_ready ? 'ready' : ''}`} />
-                        {players[0].is_ready ? 'Ready' : 'Not ready'}
-                      </>
-                    ) : (
-                      status
-                    )}
-                  </div>
-                </div>
-                {me?.slot === 0 && status !== 'playing' && status !== 'finished' && (
-                  <button className="ready-btn" onClick={players[0].is_ready ? handleUnready : handleReady}>
-                    {players[0].is_ready ? 'Unready' : 'Ready'}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="empty-slot">
-                <IoPersonAdd />
-                <span>Waiting for opponent...</span>
-              </div>
-            )}
-          </div>
-
-          {/* Slot 1 (Opponent) */}
-          <div className={`player-slot slot-1 ${me?.slot === 1 ? 'me' : ''} ${players.find(p => p.slot === 1) ? 'filled' : 'empty'}`}>
-            <div className="slot-label">Opponent</div>
-            {players.find(p => p.slot === 1) ? (
-              <div className="player-card">
-                <div className="player-avatar">
-                  {players[1]?.profiles?.username?.[0]?.toUpperCase() || '?'}
-                </div>
-                <div className="player-info">
-                  <div className="player-name">
-                    {players[1]?.profiles?.username || 'Unknown'}
-                    {players[1].user_id === myUserIdRef.current && <span className="you-badge">You</span>}
-                  </div>
-                  <div className="player-status">
-                    {status === 'waiting' || status === 'ready' ? (
-                      <>
-                        <span className={`ready-indicator ${players[1].is_ready ? 'ready' : ''}`} />
-                        {players[1].is_ready ? 'Ready' : 'Not ready'}
-                      </>
-                    ) : (
-                      status
-                    )}
-                  </div>
-                </div>
-                {me?.slot === 1 && status !== 'playing' && status !== 'finished' && (
-                  <button className="ready-btn" onClick={players[1].is_ready ? handleUnready : handleReady}>
-                    {players[1].is_ready ? 'Unready' : 'Ready'}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="empty-slot">
-                <IoPersonAdd />
-                <span>Waiting for opponent...</span>
-              </div>
-            )}
-          </div>
+          {renderPlayer(host, 0, 'Host')}
+          {renderPlayer(opponent, 1, 'Opponent')}
         </div>
 
         {/* Countdown Overlay */}
@@ -360,6 +479,8 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
         <div className="status-message" data-status={status}>
           {statusLabels[status] || status}
         </div>
+
+        {actionError && <p className="lobby-action-error">{actionError}</p>}
 
         {/* Game Info */}
         <div className="game-info">
@@ -387,14 +508,9 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
 
         {/* Actions */}
         <div className="lobby-actions">
-          {status === 'waiting' && isCreator && (
+          {status === 'waiting' && isCreator && match.invite_code && (
             <button className="btn-secondary" onClick={() => setShowInvite(true)}>
               <IoShare /> Share Invite
-            </button>
-          )}
-          {status === 'waiting' && !isCreator && (
-            <button className="btn-secondary" onClick={handleLeave}>
-              <IoClose /> Leave Match
             </button>
           )}
           {status === 'ready' && me && !me.is_ready && (
@@ -407,27 +523,15 @@ const MultiplayerLobby = ({ onBack, matchId: initialMatchId, inviteCode: initial
               <IoArrowBack /> Back to Menu
             </button>
           )}
+          {!isFinished && status !== 'playing' && (
+            <button className="btn-secondary" onClick={handleLeave}>
+              <IoClose /> Leave Match
+            </button>
+          )}
         </div>
       </div>
     </section>
   )
-}
-
-// Helper (mirror of server)
-function generateRandomBoard(boardType) {
-  const letters = 'abcdefghijklmnopqrstuvwxyz'
-  const FREQ = [0.08167,0.01492,0.02782,0.04253,0.12702,0.02228,0.02015,0.06094,0.06966,0.00153,0.00772,0.04025,0.02406,0.06749,0.07507,0.01929,0.00095,0.05987,0.06327,0.09056,0.02758,0.00978,0.02360,0.00150,0.01974,0.00074]
-  const cumulative = []
-  let sum = 0
-  for (const f of FREQ) { sum += f; cumulative.push(sum) }
-  const total = cumulative[cumulative.length - 1]
-  let board = ''
-  for (let i = 0; i < boardType; i++) {
-    const r = Math.random() * total
-    const idx = cumulative.findIndex((w) => r <= w)
-    board += letters[idx]
-  }
-  return board
 }
 
 export default MultiplayerLobby

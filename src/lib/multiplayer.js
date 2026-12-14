@@ -79,59 +79,22 @@ export async function abandonMatch(matchId) {
 // ----- Fetching -----
 
 /** Fetch full match state (for lobby / replay) */
-// Note: RLS on matches only allows creator to read. 
-// For participants, we fetch match_players first (they can read their own row),
-// then get match data from the match_players.match_id relation.
 export async function fetchMatch(matchId) {
-  const userId = await getCurrentUserId()
-
-  // First, try to fetch match directly (works for creator)
-  let match = null
-  const { data: directMatch, error: directError } = await supabase
+  const { data: match, error: matchError } = await supabase
     .from('matches')
-    .select('*')
+    .select(`
+      *,
+      match_players (
+        id, user_id, slot, is_ready, connected_at, disconnected_at,
+        score, words_found, words_list, live_score, live_words_count
+      )
+    `)
     .eq('id', matchId)
-    .maybeSingle()
+    .single()
+  if (matchError) throw matchError
 
-  if (!directError && directMatch) {
-    match = directMatch
-  } else {
-    // Not creator - fetch via match_players (participants can read their own row)
-    const { data: playerRow, error: playerError } = await supabase
-      .from('match_players')
-      .select(`
-        match_id,
-        matches!inner (*)
-      `)
-      .eq('match_id', matchId)
-      .eq('user_id', userId)
-      .maybeSingle()
-
-    if (playerError || !playerRow) {
-      // Fallback: try to fetch match_players for this match (might work if RLS allows)
-      const { data: anyPlayer } = await supabase
-        .from('match_players')
-        .select('matches!inner(*)')
-        .eq('match_id', matchId)
-        .limit(1)
-        .maybeSingle()
-      match = anyPlayer?.matches || null
-    } else {
-      match = playerRow.matches
-    }
-  }
-
-  if (!match) throw new Error('Match not found or access denied')
-
-  // Fetch all players for this match
-  const { data: players, error: playersError } = await supabase
-    .from('match_players')
-    .select('id, user_id, slot, is_ready, connected_at, disconnected_at, score, words_found, words_list, live_score, live_words_count')
-    .eq('match_id', matchId)
-  if (playersError) throw playersError
-
-  // Fetch profiles for all players
-  const playerUserIds = players?.map(p => p.user_id) || []
+  // Fetch profiles for all players in this match
+  const playerUserIds = match.match_players?.map(p => p.user_id) || []
   if (playerUserIds.length > 0) {
     const { data: profiles, error: profilesError } = await supabase
       .from('profiles')
@@ -139,11 +102,15 @@ export async function fetchMatch(matchId) {
       .in('id', playerUserIds)
     if (profilesError) throw profilesError
 
+    // Attach profiles to players
     const profileMap = new Map(profiles?.map(p => [p.id, p]) || [])
-    players.forEach(p => { p.profiles = profileMap.get(p.user_id) || null })
+    match.match_players = match.match_players.map(p => ({
+      ...p,
+      profiles: profileMap.get(p.user_id) || null
+    }))
   }
 
-  return { ...match, match_players: players || [] }
+  return match
 }
 
 /** Fetch match with words for post-game comparison */
@@ -168,9 +135,10 @@ export async function fetchMyActiveMatch() {
     .select('match_id, matches!inner(*)')
     .eq('user_id', userId)
     .in('matches.status', ['waiting', 'ready', 'countdown', 'playing'])
-    .maybeSingle()
+    .order('joined_at', { ascending: false })
+    .limit(1)
   if (error) throw error
-  return data?.matches ?? null
+  return data?.[0]?.matches ?? null
 }
 
 /** Fetch recent finished matches for current user */
@@ -310,45 +278,23 @@ export async function subscribeToInvites(onInvite) {
 
 // ----- Quick Play / Matchmaking -----
 
-/** Find a quick play opponent (casual, random board) */
+/** Find a quick play opponent, creating a waiting match when nobody is queued. */
 export async function findQuickMatch({ boardType = null, gameTime = 60 } = {}) {
   const userId = await getCurrentUserId()
   if (!userId) throw new Error('Not authenticated')
 
-  // Look for waiting match with same preferences
-  let query = supabase
-    .from('matches')
-    .select('id, board_type, board_letters, game_time, creator_id, invite_code')
-    .eq('status', 'waiting')
-    .eq('mode', 'casual')
-    .neq('creator_id', userId)
-    .is('invite_code', null) // not a friend invite
-    .order('created_at', { ascending: true })
-    .limit(1)
-
-  if (boardType) query = query.eq('board_type', boardType)
-  if (gameTime) query = query.eq('game_time', gameTime)
-
-  const { data: existing, error } = await query.maybeSingle()
-  if (error) throw error
-
-  if (existing) {
-    // Join existing match
-    await joinMatch({ matchId: existing.id })
-    return existing.id
-  }
-
-  // Create new match with random board
   const boardTypeFinal = boardType || [16, 20, 21, 25][Math.floor(Math.random() * 4)]
   const boardLetters = generateRandomBoard(boardTypeFinal)
 
-  const matchId = await createMatch({
-    boardType: boardTypeFinal,
-    boardLetters,
-    gameTime,
-    mode: 'casual',
+  // The RPC serializes matchmaking with an advisory lock so two clients cannot
+  // both decide that the queue is empty and create separate matches.
+  const { data, error } = await supabase.rpc('find_or_create_match', {
+    p_board_type: boardTypeFinal,
+    p_board_letters: boardLetters,
+    p_game_time: gameTime,
   })
-  return matchId
+  if (error) throw error
+  return data
 }
 
 /** Generate random board letters (client-side, mirrors server logic) */
@@ -371,7 +317,7 @@ function generateRandomBoard(boardType) {
 // ----- Friend Invite Helpers -----
 
 /** Create a friend invite match (returns invite code) */
-export async function createFriendInvite({ boardType, gameTime = 90 }) {
+export async function createFriendInvite({ boardType = 16, gameTime = 90 } = {}) {
   const boardLetters = generateRandomBoard(boardType)
   const matchId = await createMatch({
     boardType,

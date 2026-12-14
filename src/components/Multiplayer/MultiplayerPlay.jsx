@@ -5,11 +5,11 @@ import Boarder from '../Boards/Boarder'
 import Donut from '../Boards/Donut'
 import X from '../Boards/X'
 import List from '../List/List'
-import { IoTimeOutline, IoCheckmarkCircle, IoArrowBack, IoRefresh, IoClose, IoFlag, IoPerson, IoTrophy, IoEye, IoEyeOff } from 'react-icons/io5'
+import { IoTimeOutline, IoCheckmarkCircle, IoArrowBack, IoClose, IoPerson, IoEye } from 'react-icons/io5'
 import useTimer from '../../hooks/timer'
 import { useBoard } from '../../hooks/board'
 import { useKeyboardInput } from '../../hooks/keyboardInput'
-import { submitMatchWord, finishMatch, subscribeToMatch, subscribeToMatchWords, fetchMatchWithWords, MATCH_STATUS } from '../../lib/multiplayer'
+import { submitMatchWord, finishMatch, abandonMatch, subscribeToMatch, subscribeToMatchWords, fetchMatchWithWords } from '../../lib/multiplayer'
 import { useAuth } from '../../context/AuthContext'
 import './MultiplayerPlay.css'
 
@@ -20,12 +20,25 @@ const BOARD_CONFIG = {
   25: { name: '5×5 Grid', component: Boarder },
 }
 
-const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
+const calculateScore = (length) => {
+  if (length < 3 || length > 10) return 0
+  return POINTS[length - 3]
+}
+
+const solveBoard = (getValidWords) => {
+  const allWords = getValidWords()
+  const wordsWithScores = allWords
+    .map(word => ({ word, score: calculateScore(word.length) }))
+    .sort((a, b) => b.score - a.score || a.word.localeCompare(b.word))
+  const totalPossibleScore = wordsWithScores.reduce((sum, w) => sum + w.score, 0)
+  return { wordsWithScores, totalPossibleScore }
+}
+
+const MultiplayerPlay = ({ matchId, onBack, onGameEnd, englishWords, wordStarts }) => {
   const { user } = useAuth()
   const myUserId = user?.id
 
-  const { secondsLeft, elapsed, isUntimed, isRunning, start, pause } = useTimer()
-  const isZen = false // Multiplayer is never zen
+  const { secondsLeft, isRunning, start, pause } = useTimer()
   const isRunningRef = useRef(isRunning)
   const hasStartedRef = useRef(false)
   const [selectedTiles, setSelectedTiles] = useState([])
@@ -35,16 +48,13 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
   const [gameOver, setGameOver] = useState(false)
   const [message, setMessage] = useState(null)
   const [isValidating, setIsValidating] = useState(false)
-  const [allPossibleWords, setAllPossibleWords] = useState([])
-  const [totalPossibleScore, setTotalPossibleScore] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
+  const [loadError, setLoadError] = useState(null)
 
   // Opponent state
   const [opponentScore, setOpponentScore] = useState(0)
   const [opponentWordsCount, setOpponentWordsCount] = useState(0)
   const [opponentWords, setOpponentWords] = useState([])
-  const [opponentConnected, setOpponentConnected] = useState(true)
-  const [matchStatus, setMatchStatus] = useState(MATCH_STATUS.PLAYING)
   const [matchData, setMatchData] = useState(null)
 
   // Refs for touch handlers
@@ -55,9 +65,9 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
   const gameOverRef = useRef(gameOver)
   const opponentWordsRef = useRef(opponentWords)
   const submittingRef = useRef(false)
-  const matchDataRef = useRef(matchData)
   const unsubscribeMatchRef = useRef(null)
   const unsubscribeWordsRef = useRef(null)
+  const resultSentRef = useRef(false)
 
   useEffect(() => { isDraggingRef.current = isDragging }, [isDragging])
   useEffect(() => { isRunningRef.current = isRunning }, [isRunning])
@@ -66,60 +76,90 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
   useEffect(() => { foundWordsRef.current = foundWords }, [foundWords])
   useEffect(() => { gameOverRef.current = gameOver }, [gameOver])
   useEffect(() => { opponentWordsRef.current = opponentWords }, [opponentWords])
-  useEffect(() => { matchDataRef.current = matchData }, [matchData])
 
-  // Board setup from match data
-  const [boardLetters, setBoardLetters] = useState('')
+  // Board setup from match data. The hook owns the letters so its adjacency
+  // map is rebuilt when the match board arrives.
   const [boardType, setBoardType] = useState(16)
   const [gameTime, setGameTime] = useState(60)
-
-  const { adjacencyMap, generateRandomBoard, getValidWords, setBoard } = useBoard(boardType, null, null, boardLetters)
+  const { boardLetters, adjacencyMap, getValidWords, setBoard } = useBoard(boardType, englishWords, wordStarts, '')
 
   const adjacencyMapRef = useRef(adjacencyMap)
   const boardLettersRef = useRef(boardLetters)
+  const boardTypeRef = useRef(boardType)
+  const opponentScoreRef = useRef(opponentScore)
+  const opponentWordsCountRef = useRef(opponentWordsCount)
+  const getValidWordsRef = useRef(getValidWords)
 
   useEffect(() => { adjacencyMapRef.current = adjacencyMap }, [adjacencyMap])
   useEffect(() => { boardLettersRef.current = boardLetters }, [boardLetters])
+  useEffect(() => { boardTypeRef.current = boardType }, [boardType])
+  useEffect(() => { opponentScoreRef.current = opponentScore }, [opponentScore])
+  useEffect(() => { opponentWordsCountRef.current = opponentWordsCount }, [opponentWordsCount])
+  useEffect(() => { getValidWordsRef.current = getValidWords }, [getValidWords])
 
   // Load match and subscribe
   useEffect(() => {
     let mounted = true
+    let latestStatus = null
     const load = async () => {
       try {
         const data = await fetchMatchWithWords(matchId)
         if (!mounted) return
+        latestStatus = data.status
+
         setMatchData(data)
-        setBoardLetters(data.board_letters)
+        setBoard(data.board_letters)
         setBoardType(data.board_type)
         setGameTime(data.game_time)
-        setMatchStatus(data.status)
 
-        // Find my slot and opponent
+        // Keep refs authoritative for results if the game ends immediately.
+        boardLettersRef.current = data.board_letters
+        boardTypeRef.current = data.board_type
+
+        if (!['playing', 'finished'].includes(data.status)) {
+          const cancelled = ['cancelled', 'abandoned'].includes(data.status)
+          setLoadError(cancelled
+            ? 'This match was cancelled before it started.'
+            : 'This match has not started yet. Return to the lobby and try again.')
+          return
+        }
+
+        // Find my slot and opponent. Words live in match_words until the match
+        // finishes (words_list is only materialized by finish_match), so use
+        // them to restore an in-progress game after a refresh.
         const me = data.match_players?.find(p => p.user_id === myUserId)
         const opp = data.match_players?.find(p => p.user_id !== myUserId)
+        const submittedWords = data.words || []
+        const myWords = submittedWords.filter(w => w.user_id === myUserId)
+        const oppWords = submittedWords.filter(w => w.user_id !== myUserId)
         if (me) {
-          setScore(me.score || 0)
-          setFoundWords(me.words_list || [])
+          setScore(me.live_score ?? me.score ?? 0)
+          setFoundWords(myWords.length > 0 ? myWords : (me.words_list || []))
         }
         if (opp) {
-          setOpponentScore(opp.live_score || opp.score || 0)
-          setOpponentWordsCount(opp.live_words_count || opp.words_found || 0)
-          setOpponentWords(opp.words_list || [])
+          setOpponentScore(opp.live_score ?? opp.score ?? 0)
+          setOpponentWordsCount(opp.live_words_count ?? opp.words_found ?? oppWords.length)
+          setOpponentWords(oppWords.length > 0 ? oppWords : (opp.words_list || []))
         }
 
         // Subscribe to live updates
         unsubscribeMatchRef.current = subscribeToMatch(matchId, {
           onMatchUpdate: (m) => {
-            setMatchStatus(m.status)
+            latestStatus = m.status
+            setMatchData(prev => (prev ? { ...prev, ...m } : m))
             if (m.status === 'finished' && !gameOverRef.current) {
               handleGameFinish()
             }
           },
           onPlayerUpdate: (p) => {
             if (p.user_id !== myUserId) {
-              setOpponentScore(p.live_score || 0)
-              setOpponentWordsCount(p.live_words_count || 0)
-              setOpponentWords(p.words_list || [])
+              setOpponentScore(p.live_score ?? p.score ?? 0)
+              setOpponentWordsCount(p.live_words_count ?? p.words_found ?? 0)
+              // words_list is only populated at finish; do not wipe the live
+              // ghost list with an empty array on every score update.
+              if (Array.isArray(p.words_list) && p.words_list.length > 0) {
+                setOpponentWords(p.words_list)
+              }
             }
           },
         })
@@ -127,14 +167,35 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
         unsubscribeWordsRef.current = subscribeToMatchWords(matchId, (word) => {
           if (word.user_id !== myUserId) {
             // Opponent found a word - add to their list (for ghost display)
-            setOpponentWords(prev => [...prev, { word: word.word, score: word.score, pos: word.pos, found_at: word.found_at }])
+            setOpponentWords(prev => (
+              prev.some(w => w.word === word.word)
+                ? prev
+                : [...prev, { word: word.word, score: word.score, pos: word.pos, found_at: word.found_at }]
+            ))
           }
         })
 
-        // Start timer
-        start(data.game_time)
+        if (data.status === 'finished') {
+          handleGameFinish()
+          return
+        }
+
+        // Use the server start timestamp so both clients see the same clock.
+        if (data.status === 'playing' && data.started_at) {
+          const elapsedSeconds = Math.floor((Date.now() - new Date(data.started_at).getTime()) / 1000)
+          const remaining = Math.max(0, data.game_time - elapsedSeconds)
+          if (remaining > 0) {
+            start(remaining)
+          } else {
+            setGameOver(true)
+            setTimeout(() => completeGame(me?.score || 0, me?.words_list || [], data.game_time), 50)
+          }
+        } else if (data.status === 'playing') {
+          start(data.game_time)
+        }
       } catch (e) {
         console.error('Failed to load match:', e)
+        if (mounted) setLoadError(e.message || 'Could not load this match')
       }
     }
     load()
@@ -143,55 +204,71 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
       if (unsubscribeMatchRef.current) unsubscribeMatchRef.current()
       if (unsubscribeWordsRef.current) unsubscribeWordsRef.current()
       pause()
+      // Navigated away mid-game: forfeit so the opponent isn't stuck until
+      // the timer expires.
+      if (latestStatus === 'playing' && !gameOverRef.current && !resultSentRef.current) {
+        abandonMatch(matchId).catch(() => {})
+      }
     }
+    // completeGame is intentionally read through the latest render below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchId])
 
   useEffect(() => {
     if (isRunning) hasStartedRef.current = true
   }, [isRunning])
 
-  const calculateScore = (length) => {
-    if (length < 3 || length > 10) return 0
-    return POINTS[length - 3]
-  }
+  const emitResult = useCallback((payload) => {
+    if (resultSentRef.current) return
+    resultSentRef.current = true
+    onGameEnd?.(payload)
+  }, [onGameEnd])
 
   const completeGame = useCallback(async (finalScore, finalFoundWords, effectiveTime) => {
-    const allWords = getValidWords()
-    const wordsWithScores = allWords
-      .map(word => ({ word, score: calculateScore(word.length) }))
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score
-        return a.word.localeCompare(b.word)
-      })
+    if (resultSentRef.current) return
+    gameOverRef.current = true
+    const { wordsWithScores, totalPossibleScore } = solveBoard(getValidWordsRef.current)
 
-    const total = wordsWithScores.reduce((sum, w) => sum + w.score, 0)
-    setAllPossibleWords(wordsWithScores)
-    setTotalPossibleScore(total)
-
-    // Call finishMatch on server
+    // Finishing the match on the server also computes the authoritative winner.
+    let summary = null
     try {
-      await finishMatch(matchId)
+      summary = await finishMatch(matchId)
     } catch (e) {
       console.warn('finishMatch failed:', e)
+      try {
+        const data = await fetchMatchWithWords(matchId)
+        summary = {
+          winner_id: data.winner_id,
+          players: data.match_players,
+        }
+      } catch {
+        // Results can still render from local state.
+      }
     }
 
-    onGameEnd?.({
-      score: finalScore,
-      foundWords: finalFoundWords,
+    const me = summary?.players?.find(p => p.user_id === myUserId)
+    const opp = summary?.players?.find(p => p.user_id !== myUserId)
+
+    emitResult({
+      score: me?.score ?? finalScore,
+      foundWords: me?.words_list ?? finalFoundWords,
       allPossibleWords: wordsWithScores,
-      totalPossibleScore: total,
-      boardLetters,
-      boardType,
+      totalPossibleScore,
+      boardLetters: boardLettersRef.current,
+      boardType: boardTypeRef.current,
       gameTime: effectiveTime,
       isMultiplayer: true,
-      opponentScore,
-      opponentWords: opponentWordsRef.current,
+      opponentScore: opp?.score ?? opponentScoreRef.current,
+      opponentWordsCount: opp?.words_found ?? opponentWordsCountRef.current,
+      opponentWords: opp?.words_list ?? opponentWordsRef.current,
+      winnerId: summary?.winner_id ?? null,
     })
-  }, [matchId, boardLetters, boardType, getValidWords, onGameEnd, opponentScore])
+  }, [matchId, myUserId, emitResult])
 
   // Game Over - timer hit zero
   useEffect(() => {
     if (secondsLeft === 0 && boardLetters && !gameOver && hasStartedRef.current) {
+      gameOverRef.current = true
       setGameOver(true)
       pause()
       const t = setTimeout(() => {
@@ -199,11 +276,12 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
       }, 50)
       return () => clearTimeout(t)
     }
-  }, [secondsLeft, boardLetters, gameOver, gameTime, completeGame, score, foundWords])
+  }, [secondsLeft, boardLetters, gameOver, gameTime, completeGame, score, foundWords, pause])
 
   // Handle opponent finish / match finish from server
   const handleGameFinish = useCallback(async () => {
-    if (gameOverRef.current) return
+    if (gameOverRef.current || resultSentRef.current) return
+    gameOverRef.current = true
     setGameOver(true)
     pause()
 
@@ -212,26 +290,19 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
       const data = await fetchMatchWithWords(matchId)
       const me = data.match_players?.find(p => p.user_id === myUserId)
       const opp = data.match_players?.find(p => p.user_id !== myUserId)
+      const { wordsWithScores, totalPossibleScore } = solveBoard(getValidWordsRef.current)
 
-      const allWords = getValidWords()
-      const wordsWithScores = allWords
-        .map(word => ({ word, score: calculateScore(word.length) }))
-        .sort((a, b) => b.score - a.score || a.word.localeCompare(b.word))
-      const total = wordsWithScores.reduce((sum, w) => sum + w.score, 0)
-
-      setAllPossibleWords(wordsWithScores)
-      setTotalPossibleScore(total)
-
-      onGameEnd?.({
+      emitResult({
         score: me?.score || 0,
         foundWords: me?.words_list || [],
         allPossibleWords: wordsWithScores,
-        totalPossibleScore: total,
-        boardLetters,
-        boardType,
-        gameTime,
+        totalPossibleScore,
+        boardLetters: data.board_letters || boardLettersRef.current,
+        boardType: data.board_type || boardTypeRef.current,
+        gameTime: data.game_time || gameTime,
         isMultiplayer: true,
         opponentScore: opp?.score || 0,
+        opponentWordsCount: opp?.words_found || (opp?.words_list?.length ?? 0),
         opponentWords: opp?.words_list || [],
         winnerId: data.winner_id,
       })
@@ -239,7 +310,7 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
       console.error('Failed to fetch final results:', e)
       completeGame(score, foundWords, gameTime)
     }
-  }, [matchId, myUserId, boardLetters, boardType, gameTime, getValidWords, onGameEnd, completeGame, score, foundWords])
+  }, [matchId, myUserId, gameTime, emitResult, completeGame, score, foundWords, pause])
 
   // Clear Message on New Word
   useEffect(() => {
@@ -279,6 +350,13 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
       return
     }
 
+    if (!englishWords?.has(wordLower)) {
+      setMessage({ type: 'error', text: 'Not a Word' })
+      handleClear()
+      setTimeout(() => setMessage(null), 1200)
+      return
+    }
+
     submittingRef.current = true
     setIsValidating(true)
 
@@ -303,7 +381,7 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
         setTimeout(() => setMessage(null), 1200)
       }
     }, 100)
-  }, [matchId, handleClear])
+  }, [matchId, handleClear, englishWords])
 
   const isAdjacent = useCallback(
     (lastTile, newTile) => adjacencyMapRef.current[lastTile]?.includes(newTile) ?? false,
@@ -562,8 +640,20 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
     })
   }, [opponentWords])
 
-  const isWinner = matchDataRef.current?.winner_id === myUserId
-  const isTie = matchDataRef.current?.winner_id === null && matchStatus === MATCH_STATUS.FINISHED
+  const winnerId = matchData?.winner_id
+  const isWinner = gameOver && (winnerId ? winnerId === myUserId : score > opponentScore)
+  const isTie = gameOver && !winnerId && score === opponentScore
+
+  if (loadError) {
+    return (
+      <div className="multiplayer-lobby error">
+        <IoClose className="error-icon" />
+        <h3>Could not load match</h3>
+        <p>{loadError}</p>
+        <button className="btn-primary" onClick={onBack}>Back to Menu</button>
+      </div>
+    )
+  }
 
   return (
     <section className="multiplayer-play">
@@ -640,6 +730,7 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
                   showGradients={false}
                   enableArrowNavigation={false}
                   listSize={300}
+                  showPoints
                 />
               ) : (
                 <div className="empty-words">
@@ -666,6 +757,7 @@ const MultiplayerPlay = ({ matchId, onBack, onGameEnd }) => {
                   showGradients={false}
                   enableArrowNavigation={false}
                   listSize={300}
+                  showPoints
                 />
               ) : (
                 <div className="empty-words ghost">
